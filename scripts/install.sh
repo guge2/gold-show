@@ -11,17 +11,23 @@ if [[ ! -d "$WIDGET_SRC" ]]; then
   exit 1
 fi
 
-if ! command -v brew >/dev/null 2>&1; then
-  echo "Homebrew is required to install Übersicht." >&2
-  exit 1
-fi
-
-if ! command -v node >/dev/null 2>&1; then
+NODE_BIN="$(command -v node 2>/dev/null || true)"
+if [[ -z "$NODE_BIN" ]]; then
   echo "Node.js is required to run the gold price fetcher." >&2
   exit 1
 fi
 
-if ! brew list --cask ubersicht >/dev/null 2>&1; then
+NODE_MAJOR="$("$NODE_BIN" -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || true)"
+if [[ ! "$NODE_MAJOR" =~ ^[0-9]+$ ]] || (( NODE_MAJOR < 18 )); then
+  echo "Gold Show requires Node.js 18 or newer (found: $("$NODE_BIN" --version 2>/dev/null || echo unknown))." >&2
+  exit 1
+fi
+
+if ! open -Ra "Übersicht" >/dev/null 2>&1 && ! open -Ra "Ubersicht" >/dev/null 2>&1; then
+  if ! command -v brew >/dev/null 2>&1; then
+    echo "Übersicht is not installed. Install it manually or install Homebrew and rerun this script." >&2
+    exit 1
+  fi
   brew install --cask ubersicht
 fi
 
@@ -37,9 +43,11 @@ fi
 
 ln -s "$WIDGET_SRC" "$WIDGET_LINK"
 
-if ! open -b tracesOf.Uebersicht >/dev/null 2>&1; then
-  if ! open -a "Übersicht" >/dev/null 2>&1; then
-    open -a "Ubersicht" >/dev/null 2>&1 || true
+if [[ "${GOLD_SHOW_SKIP_OPEN:-0}" != "1" ]]; then
+  if ! open -b tracesOf.Uebersicht >/dev/null 2>&1; then
+    if ! open -a "Übersicht" >/dev/null 2>&1; then
+      open -a "Ubersicht" >/dev/null 2>&1 || true
+    fi
   fi
 fi
 

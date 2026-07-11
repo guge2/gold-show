@@ -1,116 +1,159 @@
 export const refreshFrequency = 300000;
 
-export const command = 'PATH="/Users/doggod/.homebrew/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" node "/Users/doggod/Documents/goldShow/gold-show.widget/fetch-price.mjs"';
+export const command = "./gold-show.widget/run.sh";
 
-const formatter = new Intl.NumberFormat("zh-CN", {
+const priceFormatter = new Intl.NumberFormat("zh-CN", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 });
 
-const compactFormatter = new Intl.NumberFormat("zh-CN", {
+const goldFormatter = new Intl.NumberFormat("zh-CN", {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+const fxFormatter = new Intl.NumberFormat("zh-CN", {
   minimumFractionDigits: 2,
   maximumFractionDigits: 4,
 });
 
+function emptyData() {
+  return {
+    status: "unavailable",
+    cnyPerGram: null,
+    goldUsdPerOz: null,
+    usdCny: null,
+    source: null,
+    fetchedAt: null,
+    cacheAgeMs: null,
+    trend24h: null,
+  };
+}
+
 function parseOutput(output) {
   try {
-    return JSON.parse(output);
-  } catch (error) {
+    const data = JSON.parse(output);
+    const legacyStatus = typeof data.stale === "boolean"
+      ? (data.stale ? "cached" : "live")
+      : "unavailable";
+    const status = ["live", "cached", "expired", "unavailable"].includes(data.status)
+      ? data.status
+      : legacyStatus;
     return {
-      ok: false,
-      stale: true,
-      cnyPerGram: null,
-      goldUsdPerOz: null,
-      usdCny: null,
-      source: null,
-      goldUpdatedAt: null,
-      fxDate: null,
-      fetchedAt: null,
-      formula: "XAU/USD * USD/CNY / 31.1034768",
-      error: `JSON parse failed: ${error.message}`,
+      ...emptyData(),
+      ...data,
+      status,
     };
+  } catch {
+    return emptyData();
   }
 }
 
-function formatDateTime(value) {
-  if (!value) return "--";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-
-  return date.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function formatPrice(value) {
+function formatNumber(value, formatter) {
+  if (value === null || value === undefined || value === "") return "--";
   if (!Number.isFinite(Number(value))) return "--";
   return formatter.format(Number(value));
 }
 
-function formatCompact(value) {
-  if (!Number.isFinite(Number(value))) return "--";
-  return compactFormatter.format(Number(value));
+function formatTime(value) {
+  if (!value) return "--:--";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "--:--";
+  return date.toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function formatAge(value) {
+  if (!Number.isFinite(Number(value))) return "未知时间";
+  const minutes = Math.max(0, Math.floor(Number(value) / 60000));
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return `${Math.floor(hours / 24)} 天前`;
+}
+
+function statusMeta(data) {
+  switch (data.status) {
+    case "cached":
+      return { className: "cached", text: `缓存 · ${formatAge(data.cacheAgeMs)}` };
+    case "expired":
+      return { className: "expired", text: `已过期 · ${formatAge(data.cacheAgeMs)}` };
+    case "unavailable":
+      return { className: "unavailable", text: "暂不可用" };
+    default:
+      return { className: "live", text: formatTime(data.fetchedAt) };
+  }
+}
+
+function trendMeta(data) {
+  if (data.cnyPerGram === null
+    || data.cnyPerGram === undefined
+    || !Number.isFinite(Number(data.cnyPerGram))) {
+    return { className: "collecting", text: "等待有效报价" };
+  }
+
+  const trend = data.trend24h;
+  if (!trend
+    || !Number.isFinite(Number(trend.absoluteChange))
+    || !Number.isFinite(Number(trend.percentChange))) {
+    return { className: "collecting", text: "24h 趋势收集中" };
+  }
+
+  const change = Number(trend.absoluteChange);
+  const percent = Number(trend.percentChange);
+  if (change === 0) {
+    return { className: "flat", text: `— ¥0.00 · 0.00% / 24h` };
+  }
+
+  const direction = change > 0 ? "up" : "down";
+  const arrow = change > 0 ? "↑" : "↓";
+  return {
+    className: direction,
+    text: `${arrow} ¥${priceFormatter.format(Math.abs(change))} · ${fxFormatter.format(Math.abs(percent))}% / 24h`,
+  };
 }
 
 export const render = ({ output }) => {
   const data = parseOutput(output);
-  const statusText = data.stale ? "缓存数据" : "实时换算";
-  const statusClass = data.stale ? "status stale" : "status live";
+  const status = statusMeta(data);
+  const trend = trendMeta(data);
+  const cardClass = `gold-card state-${data.status}`;
 
   return (
-    <div className="gold-card">
+    <div className={cardClass}>
       <div className="header-row">
-        <div>
-          <div className="label">国际金价换算</div>
-          <div className="title">人民币/克</div>
+        <div className="heading">
+          <span>黄金参考价</span>
+          <span className="source">{`· ${data.source || "等待数据"}`}</span>
         </div>
-        <div className={statusClass}>{statusText}</div>
+        <div className={`status ${status.className}`}>
+          <span className="status-dot" />
+          <span>{status.text}</span>
+        </div>
       </div>
 
       <div className="price-row">
         <span className="currency">¥</span>
-        <span className="price">{formatPrice(data.cnyPerGram)}</span>
-        <span className="unit">/g</span>
+        <span className="price">{formatNumber(data.cnyPerGram, priceFormatter)}</span>
+        <span className="unit">/克</span>
       </div>
 
-      <div className="formula">XAU/USD × USD/CNY ÷ 31.1034768</div>
+      <div className={`trend ${trend.className}`}>{trend.text}</div>
 
       <div className="metrics">
-        <div>
-          <span>XAU/USD</span>
-          <strong>${formatCompact(data.goldUsdPerOz)}/oz</strong>
+        <div className="metric">
+          <span className="metric-label">XAU/USD</span>
+          <strong>${formatNumber(data.goldUsdPerOz, goldFormatter)}/oz</strong>
         </div>
-        <div>
-          <span>USD/CNY</span>
-          <strong>{formatCompact(data.usdCny)}</strong>
-        </div>
-      </div>
-
-      <div className="details">
-        <div>
-          <span>金价源</span>
-          <strong>{data.source || "--"}</strong>
-        </div>
-        <div>
-          <span>金价时间</span>
-          <strong>{formatDateTime(data.goldUpdatedAt)}</strong>
-        </div>
-        <div>
-          <span>汇率日期</span>
-          <strong>{data.fxDate || "--"}</strong>
-        </div>
-        <div>
-          <span>本地刷新</span>
-          <strong>{formatDateTime(data.fetchedAt)}</strong>
+        <div className="metric metric-right">
+          <span className="metric-label">USD/CNY</span>
+          <strong>{formatNumber(data.usdCny, fxFormatter)}</strong>
         </div>
       </div>
-
-      {(data.warning || data.error) && (
-        <div className="notice">{data.error || data.warning}</div>
-      )}
     </div>
   );
 };
@@ -118,173 +161,225 @@ export const render = ({ output }) => {
 export const className = `
   right: 24px;
   top: 72px;
-  width: 308px;
+  width: 296px;
   z-index: 20;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif;
-  color: #181818;
+  color: #201d18;
 
   .gold-card {
     box-sizing: border-box;
-    width: 308px;
-    padding: 16px;
-    border-radius: 8px;
-    border: 1px solid rgba(20, 20, 20, 0.14);
-    background: rgba(250, 250, 248, 0.88);
-    -webkit-backdrop-filter: blur(18px);
-    box-shadow: 0 12px 34px rgba(0, 0, 0, 0.18);
+    width: 296px;
+    padding: 18px;
+    overflow: hidden;
+    border: 1px solid rgba(61, 50, 33, 0.11);
+    border-radius: 16px;
+    background: rgba(250, 248, 243, 0.82);
+    -webkit-backdrop-filter: blur(24px) saturate(1.15);
+    box-shadow: 0 12px 30px rgba(35, 28, 18, 0.13), 0 2px 8px rgba(35, 28, 18, 0.06);
   }
 
   .header-row,
   .price-row,
+  .status,
   .metrics,
-  .details > div {
+  .metric {
     display: flex;
     align-items: center;
   }
 
   .header-row {
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
+    min-width: 0;
   }
 
-  .label {
-    color: rgba(24, 24, 24, 0.56);
-    font-size: 11px;
-    line-height: 1.25;
-  }
-
-  .title {
-    margin-top: 2px;
-    font-size: 15px;
+  .heading {
+    min-width: 0;
+    overflow: hidden;
+    color: rgba(32, 29, 24, 0.76);
+    font-size: 12px;
     font-weight: 650;
-    line-height: 1.25;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .source {
+    color: rgba(32, 29, 24, 0.46);
+    font-weight: 520;
   }
 
   .status {
     flex: 0 0 auto;
-    padding: 3px 7px;
-    border-radius: 999px;
+    gap: 5px;
+    color: rgba(32, 29, 24, 0.55);
     font-size: 11px;
-    font-weight: 600;
-    line-height: 1.25;
+    font-weight: 560;
+    line-height: 1.3;
+    white-space: nowrap;
   }
 
-  .status.live {
-    color: #0f5d4c;
-    background: rgba(17, 128, 103, 0.13);
+  .status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #b99a57;
+    box-shadow: 0 0 0 3px rgba(185, 154, 87, 0.11);
   }
 
-  .status.stale {
-    color: #77560c;
-    background: rgba(191, 137, 28, 0.17);
+  .status.cached,
+  .status.expired {
+    color: #866522;
+  }
+
+  .status.cached .status-dot,
+  .status.expired .status-dot {
+    background: #b48324;
+    box-shadow: 0 0 0 3px rgba(180, 131, 36, 0.12);
+  }
+
+  .status.unavailable {
+    color: #8b514a;
+  }
+
+  .status.unavailable .status-dot {
+    background: #a75f55;
+    box-shadow: 0 0 0 3px rgba(167, 95, 85, 0.12);
   }
 
   .price-row {
-    margin-top: 14px;
+    margin-top: 10px;
     align-items: baseline;
     gap: 4px;
-    color: #141414;
+    color: #181612;
+    font-variant-numeric: tabular-nums;
   }
 
   .currency {
-    font-size: 23px;
-    font-weight: 650;
+    font-size: 24px;
+    font-weight: 680;
+    letter-spacing: -0.02em;
   }
 
   .price {
-    font-size: 42px;
-    font-weight: 720;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 44px;
+    font-weight: 730;
     line-height: 0.98;
-    letter-spacing: 0;
-    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.025em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .unit {
-    color: rgba(24, 24, 24, 0.55);
-    font-size: 16px;
-    font-weight: 650;
+    color: rgba(32, 29, 24, 0.48);
+    font-size: 14px;
+    font-weight: 620;
   }
 
-  .formula {
-    margin-top: 9px;
-    padding: 7px 8px;
-    border-radius: 6px;
-    background: rgba(0, 0, 0, 0.045);
-    color: rgba(24, 24, 24, 0.66);
-    font-family: "SF Mono", Menlo, Consolas, monospace;
-    font-size: 11px;
+  .trend {
+    min-height: 16px;
+    margin-top: 7px;
+    font-size: 12px;
+    font-weight: 650;
     line-height: 1.35;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .metrics {
-    margin-top: 12px;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px;
-  }
-
-  .metrics > div {
-    min-width: 0;
-    padding: 8px;
-    border-radius: 6px;
-    border: 1px solid rgba(20, 20, 20, 0.09);
-    background: rgba(255, 255, 255, 0.45);
-  }
-
-  .metrics span,
-  .details span {
-    display: block;
-    color: rgba(24, 24, 24, 0.53);
-    font-size: 10px;
-    line-height: 1.3;
-  }
-
-  .metrics strong {
-    display: block;
-    margin-top: 3px;
-    overflow: hidden;
-    color: rgba(24, 24, 24, 0.88);
-    font-size: 13px;
-    font-weight: 650;
-    line-height: 1.25;
-    text-overflow: ellipsis;
-    white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
 
-  .details {
-    margin-top: 12px;
-    display: grid;
-    gap: 6px;
+  .trend.up {
+    color: #b34d40;
   }
 
-  .details > div {
+  .trend.down {
+    color: #2f7860;
+  }
+
+  .trend.flat,
+  .trend.collecting {
+    color: rgba(32, 29, 24, 0.46);
+    font-weight: 560;
+  }
+
+  .metrics {
     justify-content: space-between;
     gap: 12px;
-    min-width: 0;
+    margin-top: 11px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(61, 50, 33, 0.09);
+    font-variant-numeric: tabular-nums;
   }
 
-  .details strong {
+  .metric {
     min-width: 0;
+    gap: 6px;
     overflow: hidden;
-    color: rgba(24, 24, 24, 0.78);
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1.35;
-    text-align: right;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .notice {
-    margin-top: 10px;
-    padding-top: 8px;
-    border-top: 1px solid rgba(20, 20, 20, 0.08);
-    color: #7a4d0b;
-    font-size: 10px;
-    line-height: 1.35;
+  .metric-right {
+    justify-content: flex-end;
+  }
+
+  .metric-label {
+    color: rgba(32, 29, 24, 0.42);
+    font-size: 11px;
+    line-height: 1.3;
+  }
+
+  .metric strong {
+    min-width: 0;
+    overflow: hidden;
+    color: rgba(32, 29, 24, 0.76);
+    font-size: 11px;
+    font-weight: 650;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+  }
+
+  .state-expired .price-row,
+  .state-expired .trend,
+  .state-expired .metrics {
+    opacity: 0.65;
+  }
+
+  @media (prefers-color-scheme: dark) {
+    color: #f3efe7;
+
+    .gold-card {
+      border-color: rgba(255, 244, 218, 0.10);
+      background: rgba(28, 27, 25, 0.82);
+      box-shadow: 0 14px 34px rgba(0, 0, 0, 0.30), 0 2px 8px rgba(0, 0, 0, 0.16);
+    }
+
+    .heading,
+    .price-row {
+      color: #f4f0e8;
+    }
+
+    .source,
+    .status,
+    .unit,
+    .trend.flat,
+    .trend.collecting,
+    .metric-label {
+      color: rgba(244, 240, 232, 0.50);
+    }
+
+    .metric strong {
+      color: rgba(244, 240, 232, 0.80);
+    }
+
+    .metrics {
+      border-top-color: rgba(255, 244, 218, 0.10);
+    }
+
+    .trend.up {
+      color: #e27b6d;
+    }
+
+    .trend.down {
+      color: #65b995;
+    }
   }
 `;

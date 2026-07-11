@@ -1,14 +1,20 @@
 # Gold Show
 
-Mac desktop card for showing international gold converted to CNY per gram.
-
-The card uses this formula:
+A compact Übersicht widget that converts international gold quotes into a CNY reference price per gram.
 
 ```text
-CNY/g = XAU/USD * USD/CNY / 31.1034768
+CNY/g = XAU/USD × USD/CNY ÷ 31.1034768
 ```
 
-This is a reference quote, not a bank buy/sell price, recycle price, or jewelry price.
+The result is a reference quote. It is not a bank buy/sell price, recycling price, or jewelry price.
+
+## Requirements
+
+- macOS with [Übersicht](https://tracesof.net/uebersicht/)
+- Node.js 18 or newer
+- Internet access for fresh quotes
+
+The installer can install Übersicht with Homebrew when it is not already present. Gold Show has no npm dependencies.
 
 ## Install
 
@@ -16,43 +22,60 @@ This is a reference quote, not a bank buy/sell price, recycle price, or jewelry 
 ./scripts/install.sh
 ```
 
-The installer:
+The installer validates Node.js, installs Übersicht only when needed, links `gold-show.widget` into the Übersicht widgets folder, and opens Übersicht. Existing non-symlink widgets with the same name are timestamped and backed up.
 
-1. Installs Übersicht with Homebrew if needed.
-2. Links `gold-show.widget` into the Übersicht widgets folder.
-3. Opens Übersicht.
+If the card is not visible, choose **Refresh All Widgets** from the Übersicht menu.
 
-## Data Sources
+## What the card shows
+
+- Converted CNY reference price per gram
+- 24-hour absolute and percentage movement
+- International XAU/USD quote and USD/CNY rate
+- Quote source and freshness state
+
+The 24-hour movement is calculated from local samples. Gold Show retains 48 hours of successful samples and compares the latest price with the sample closest to 24 hours earlier, within a two-hour tolerance. A new installation displays `24h 趋势收集中` until a suitable reference sample exists.
+
+Fresh data is requested every five minutes. When all sources fail:
+
+- Cache up to 24 hours old is shown as `缓存`.
+- Older cache is retained but clearly marked `已过期`.
+- Missing or invalid cache is shown as `暂不可用`.
+
+## Data sources
 
 - Gold primary: `https://api.gold-api.com/price/XAU`
 - Gold fallback: `https://www.vang.today/api/prices?type=XAUUSD`
 - FX: `https://api.frankfurter.dev/v2/rate/USD/CNY`
 
-Successful responses are cached at:
+The primary source is treated as a spot reference. The fallback uses the provider's `buy` field and is labeled `vang.today 买入参考` so the quote types are not presented as identical.
+
+Successful responses and rolling history are stored in:
 
 ```text
 ~/Library/Caches/gold-show/latest.json
+~/Library/Caches/gold-show/history.json
 ```
-
-If all network sources fail, the widget displays the cached price and marks it as stale.
 
 ## Verify
 
+Run the deterministic test suite and syntax checks:
+
 ```bash
-node gold-show.widget/fetch-price.mjs | jq
+node --test
+node --check gold-show.widget/fetch-price.mjs
+bash -n gold-show.widget/run.sh scripts/install.sh
 ```
 
-Check the conversion:
+Fetch a live quote:
 
 ```bash
-json="$(node gold-show.widget/fetch-price.mjs)"
-node -e 'const d=JSON.parse(process.argv[1]); const x=d.goldUsdPerOz*d.usdCny/31.1034768; console.log({shown:d.cnyPerGram, computed:Number(x.toFixed(2))})' "$json"
+./gold-show.widget/run.sh | jq
 ```
 
-Simulate primary-source failure and use the fallback:
+Simulate primary-source failure:
 
 ```bash
-GOLD_SHOW_DISABLE_PRIMARY=1 node gold-show.widget/fetch-price.mjs | jq
+GOLD_SHOW_DISABLE_PRIMARY=1 ./gold-show.widget/run.sh | jq
 ```
 
 Simulate full network failure and cache fallback:
@@ -61,17 +84,18 @@ Simulate full network failure and cache fallback:
 GOLD_SHOW_GOLD_API_URL=http://127.0.0.1:9 \
 GOLD_SHOW_VANG_URL=http://127.0.0.1:9 \
 GOLD_SHOW_FX_URL=http://127.0.0.1:9 \
-node gold-show.widget/fetch-price.mjs | jq
+./gold-show.widget/run.sh | jq
 ```
+
+Supported overrides include `GOLD_SHOW_NODE_BIN`, `GOLD_SHOW_CACHE_DIR`, `GOLD_SHOW_TIMEOUT_MS`, and the three endpoint variables shown above.
 
 ## Uninstall
 
 ```bash
 rm "$HOME/Library/Application Support/Übersicht/widgets/gold-show.widget"
-```
-
-To remove the cached data:
-
-```bash
 rm -rf "$HOME/Library/Caches/gold-show"
 ```
+
+## License
+
+[MIT](LICENSE)
