@@ -2,13 +2,15 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export const TROY_OUNCE_GRAMS = 31.1034768;
+export const FORMULA = "XAU/USD * USD/CNY / 31.1034768";
 export const DEFAULT_TIMEOUT_MS = 7000;
 export const CACHE_FRESH_MS = 24 * 60 * 60 * 1000;
 export const HISTORY_PERIOD_MS = 24 * 60 * 60 * 1000;
 export const HISTORY_TOLERANCE_MS = 2 * 60 * 60 * 1000;
 export const HISTORY_RETENTION_MS = 48 * 60 * 60 * 1000;
+export const SERIES_MAX_POINTS = 48;
 
 const DEFAULT_ENDPOINTS = {
   primaryGold: "https://api.gold-api.com/price/XAU",
@@ -16,11 +18,36 @@ const DEFAULT_ENDPOINTS = {
   fx: "https://api.frankfurter.dev/v2/rate/USD/CNY",
 };
 
-export function asPositiveNumber(value, label) {
+/** The quote fields every payload carries, so all four states share one shape. */
+const EMPTY_QUOTE = {
+  cnyPerGram: null,
+  cnyPerGramRaw: null,
+  goldUsdPerOz: null,
+  usdCny: null,
+  source: null,
+  sourceKey: null,
+  quoteType: null,
+  goldUpdatedAt: null,
+  fxDate: null,
+  fxSource: null,
+  trend24h: null,
+  series: [],
+};
+
+export function finiteOrNull(value) {
+  if (value === null || value === undefined || value === "") return null;
   const number = Number(value);
-  if (!Number.isFinite(number) || number <= 0) {
-    throw new Error(`${label} is not a positive number`);
-  }
+  return Number.isFinite(number) ? number : null;
+}
+
+export function positiveOrNull(value) {
+  const number = finiteOrNull(value);
+  return number !== null && number > 0 ? number : null;
+}
+
+export function asPositiveNumber(value, label) {
+  const number = positiveOrNull(value);
+  if (number === null) throw new Error(`${label} is not a positive number`);
   return number;
 }
 
@@ -49,8 +76,8 @@ export function parseFallbackGold(data) {
     throw new Error("vang.today returned an unsuccessful response");
   }
 
-  const timestamp = Number(data.timestamp);
-  const goldUpdatedAt = Number.isFinite(timestamp)
+  const timestamp = finiteOrNull(data.timestamp);
+  const goldUpdatedAt = timestamp !== null
     ? new Date(timestamp * 1000).toISOString()
     : [data.date, data.time].filter(Boolean).join(" ") || null;
 
@@ -76,8 +103,8 @@ export function resolveTimeoutMs(value) {
     return DEFAULT_TIMEOUT_MS;
   }
 
-  const timeoutMs = Number(value);
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+  const timeoutMs = positiveOrNull(value);
+  if (timeoutMs === null) {
     throw new Error("GOLD_SHOW_TIMEOUT_MS must be a positive number");
   }
   return timeoutMs;
@@ -91,7 +118,7 @@ export async function fetchJson(url, { fetchImpl = fetch, timeoutMs = DEFAULT_TI
     const response = await fetchImpl(url, {
       headers: {
         accept: "application/json",
-        "user-agent": "gold-show/2.0",
+        "user-agent": "gold-show/3.0",
       },
       signal: controller.signal,
     });
@@ -112,56 +139,54 @@ export async function fetchGold({
   disablePrimary = false,
   disableFallback = false,
 } = {}) {
+  const sources = [
+    { label: "primary", url: endpoints.primaryGold, parse: parsePrimaryGold, enabled: !disablePrimary },
+    { label: "fallback", url: endpoints.fallbackGold, parse: parseFallbackGold, enabled: !disableFallback },
+  ];
   const errors = [];
 
-  try {
-    if (disablePrimary) throw new Error("primary gold source disabled");
-    return parsePrimaryGold(await fetchJson(endpoints.primaryGold, { fetchImpl, timeoutMs }));
-  } catch (error) {
-    errors.push(error.message);
-  }
+  for (const source of sources) {
+    if (!source.enabled) {
+      errors.push(`${source.label} gold source disabled`);
+      continue;
+    }
 
-  try {
-    if (disableFallback) throw new Error("fallback gold source disabled");
-    return {
-      ...parseFallbackGold(await fetchJson(endpoints.fallbackGold, { fetchImpl, timeoutMs })),
-      warning: `Primary source failed: ${errors[0]}`,
-    };
-  } catch (error) {
-    errors.push(error.message);
+    try {
+      const gold = source.parse(await fetchJson(source.url, { fetchImpl, timeoutMs }));
+      return errors.length === 0 ? gold : { ...gold, warning: `Primary source failed: ${errors[0]}` };
+    } catch (error) {
+      errors.push(error.message);
+    }
   }
 
   throw new Error(`Gold sources failed: ${errors.join("; ")}`);
 }
 
-function isValidDate(value) {
-  return typeof value === "string" && Number.isFinite(new Date(value).getTime());
-}
-
-function isValidSample(sample) {
-  return sample
-    && isValidDate(sample.at)
-    && Number.isFinite(Number(sample.cnyPerGram))
-    && Number(sample.cnyPerGram) > 0;
+function timestampOrNull(value) {
+  if (typeof value !== "string") return null;
+  const timestamp = Date.parse(value);
+  return Number.isFinite(timestamp) ? timestamp : null;
 }
 
 export function normalizeHistory(value) {
   const samples = Array.isArray(value) ? value : value?.samples;
   if (!Array.isArray(samples)) return [];
+
   return samples
-    .filter(isValidSample)
     .map((sample) => ({
-      at: new Date(sample.at).toISOString(),
-      cnyPerGram: Number(sample.cnyPerGram),
+      at: timestampOrNull(sample?.at),
+      cnyPerGram: positiveOrNull(sample?.cnyPerGram),
     }))
-    .sort((left, right) => new Date(left.at) - new Date(right.at));
+    .filter((sample) => sample.at !== null && sample.cnyPerGram !== null)
+    .sort((left, right) => left.at - right.at)
+    .map((sample) => ({ at: new Date(sample.at).toISOString(), cnyPerGram: sample.cnyPerGram }));
 }
 
 export function pruneHistory(samples, nowMs) {
   const oldestAllowed = nowMs - HISTORY_RETENTION_MS;
   const newestAllowed = nowMs + 5 * 60 * 1000;
   return normalizeHistory(samples).filter((sample) => {
-    const timestamp = new Date(sample.at).getTime();
+    const timestamp = Date.parse(sample.at);
     return timestamp >= oldestAllowed && timestamp <= newestAllowed;
   });
 }
@@ -172,7 +197,7 @@ export function calculateTrend24h(samples, currentPrice, nowMs) {
   let closestDistance = Number.POSITIVE_INFINITY;
 
   for (const sample of normalizeHistory(samples)) {
-    const distance = Math.abs(new Date(sample.at).getTime() - target);
+    const distance = Math.abs(Date.parse(sample.at) - target);
     if (distance <= HISTORY_TOLERANCE_MS && distance < closestDistance) {
       reference = sample;
       closestDistance = distance;
@@ -181,23 +206,50 @@ export function calculateTrend24h(samples, currentPrice, nowMs) {
 
   if (!reference) return null;
 
-  const referencePrice = Number(reference.cnyPerGram);
-  const rawChange = Number(currentPrice) - referencePrice;
+  const rawChange = Number(currentPrice) - reference.cnyPerGram;
   return {
     referenceAt: reference.at,
-    referencePrice,
+    referencePrice: reference.cnyPerGram,
     absoluteChange: round(rawChange, 2),
-    percentChange: round((rawChange / referencePrice) * 100, 2),
+    percentChange: round((rawChange / reference.cnyPerGram) * 100, 2),
   };
 }
 
+/**
+ * Evenly thinned samples from the last 24 hours, newest sample always kept,
+ * small enough to travel inside the payload and be drawn as a sparkline.
+ */
+export function buildSeries(samples, nowMs, maxPoints = SERIES_MAX_POINTS) {
+  const window = normalizeHistory(samples)
+    .filter((sample) => Date.parse(sample.at) >= nowMs - HISTORY_PERIOD_MS);
+  if (window.length <= maxPoints) return window;
+
+  const step = (window.length - 1) / (maxPoints - 1);
+  return Array.from({ length: maxPoints }, (_, index) => window[Math.round(index * step)]);
+}
+
+/** Keeps only the fields we understand, so stale schemas cannot leak through. */
 export function validateLatestCache(value) {
-  if (!value || !isValidDate(value.fetchedAt)) return null;
-  if (!Number.isFinite(Number(value.cnyPerGram)) || Number(value.cnyPerGram) <= 0) return null;
+  const fetchedAt = timestampOrNull(value?.fetchedAt);
+  const cnyPerGram = positiveOrNull(value?.cnyPerGram);
+  if (fetchedAt === null || cnyPerGram === null) return null;
 
   return {
-    ...value,
-    cnyPerGram: Number(value.cnyPerGram),
+    fetchedAt: new Date(fetchedAt).toISOString(),
+    quote: {
+      cnyPerGram,
+      cnyPerGramRaw: finiteOrNull(value.cnyPerGramRaw) ?? cnyPerGram,
+      goldUsdPerOz: positiveOrNull(value.goldUsdPerOz),
+      usdCny: positiveOrNull(value.usdCny),
+      source: value.source || null,
+      sourceKey: value.sourceKey || null,
+      quoteType: value.quoteType || null,
+      goldUpdatedAt: value.goldUpdatedAt || null,
+      fxDate: value.fxDate || null,
+      fxSource: value.fxSource || null,
+      trend24h: value.trend24h || null,
+      series: normalizeHistory(value.series),
+    },
   };
 }
 
@@ -218,71 +270,82 @@ export async function atomicWriteJson(filePath, payload) {
   }
 }
 
-export function buildLivePayload(gold, fx, { fetchedAt, trend24h }) {
-  const cnyPerGramRaw = calculateCnyPerGram(gold.goldUsdPerOz, fx.usdCny);
+function buildPayload({ status, fetchedAt, cacheAgeMs, quote, warning = null, error = null }) {
   return {
     schemaVersion: SCHEMA_VERSION,
-    status: "live",
-    ok: true,
-    stale: false,
-    cacheAgeMs: 0,
-    cnyPerGram: round(cnyPerGramRaw, 2),
-    cnyPerGramRaw,
-    goldUsdPerOz: gold.goldUsdPerOz,
-    usdCny: fx.usdCny,
-    source: gold.source,
-    sourceKey: gold.sourceKey,
-    quoteType: gold.quoteType,
-    goldUpdatedAt: gold.goldUpdatedAt,
-    fxDate: fx.fxDate,
-    fxSource: fx.fxSource,
+    status,
+    formula: FORMULA,
     fetchedAt,
-    formula: "XAU/USD * USD/CNY / 31.1034768",
-    trend24h,
-    warning: gold.warning || null,
-    error: null,
+    cacheAgeMs,
+    ...EMPTY_QUOTE,
+    ...quote,
+    warning,
+    error,
   };
+}
+
+export function buildLivePayload(gold, fx, { fetchedAt, trend24h = null, series = [] } = {}) {
+  const cnyPerGramRaw = calculateCnyPerGram(gold.goldUsdPerOz, fx.usdCny);
+  return buildPayload({
+    status: "live",
+    fetchedAt,
+    cacheAgeMs: 0,
+    warning: gold.warning || null,
+    quote: {
+      cnyPerGram: round(cnyPerGramRaw, 2),
+      cnyPerGramRaw,
+      goldUsdPerOz: gold.goldUsdPerOz,
+      usdCny: fx.usdCny,
+      source: gold.source,
+      sourceKey: gold.sourceKey,
+      quoteType: gold.quoteType,
+      goldUpdatedAt: gold.goldUpdatedAt,
+      fxDate: fx.fxDate,
+      fxSource: fx.fxSource,
+      trend24h,
+      series,
+    },
+  });
 }
 
 export function buildCachedPayload(cached, error, nowMs) {
-  const validCache = validateLatestCache(cached);
-  if (!validCache) return buildUnavailablePayload(error, nowMs);
+  const valid = validateLatestCache(cached);
+  if (!valid) return buildUnavailablePayload(error, nowMs);
 
-  const cacheAgeMs = Math.max(0, nowMs - new Date(validCache.fetchedAt).getTime());
-  return {
-    ...validCache,
-    schemaVersion: SCHEMA_VERSION,
+  const cacheAgeMs = Math.max(0, nowMs - Date.parse(valid.fetchedAt));
+  return buildPayload({
     status: cacheAgeMs <= CACHE_FRESH_MS ? "cached" : "expired",
-    ok: false,
-    stale: true,
+    fetchedAt: valid.fetchedAt,
     cacheAgeMs,
-    trend24h: validCache.trend24h || null,
+    quote: valid.quote,
     error: error?.message || String(error),
-  };
+  });
 }
 
 export function buildUnavailablePayload(error, nowMs) {
-  return {
-    schemaVersion: SCHEMA_VERSION,
+  return buildPayload({
     status: "unavailable",
-    ok: false,
-    stale: true,
-    cacheAgeMs: null,
-    cnyPerGram: null,
-    cnyPerGramRaw: null,
-    goldUsdPerOz: null,
-    usdCny: null,
-    source: null,
-    sourceKey: null,
-    quoteType: null,
-    goldUpdatedAt: null,
-    fxDate: null,
-    fxSource: null,
     fetchedAt: new Date(nowMs).toISOString(),
-    formula: "XAU/USD * USD/CNY / 31.1034768",
-    trend24h: null,
-    warning: null,
+    cacheAgeMs: null,
+    quote: {},
     error: error?.message || String(error),
+  });
+}
+
+function resolveCachePaths(env) {
+  const cacheDir = env.GOLD_SHOW_CACHE_DIR
+    || path.join(os.homedir(), "Library", "Caches", "gold-show");
+  return {
+    latestPath: path.join(cacheDir, "latest.json"),
+    historyPath: path.join(cacheDir, "history.json"),
+  };
+}
+
+function resolveEndpoints(env) {
+  return {
+    primaryGold: env.GOLD_SHOW_GOLD_API_URL || DEFAULT_ENDPOINTS.primaryGold,
+    fallbackGold: env.GOLD_SHOW_VANG_URL || DEFAULT_ENDPOINTS.fallbackGold,
+    fx: env.GOLD_SHOW_FX_URL || DEFAULT_ENDPOINTS.fx,
   };
 }
 
@@ -292,17 +355,10 @@ export async function runPriceFetch({
   now = () => Date.now(),
 } = {}) {
   const nowMs = now();
-  const cacheDir = env.GOLD_SHOW_CACHE_DIR
-    || path.join(os.homedir(), "Library", "Caches", "gold-show");
-  const latestPath = path.join(cacheDir, "latest.json");
-  const historyPath = path.join(cacheDir, "history.json");
-  const endpoints = {
-    primaryGold: env.GOLD_SHOW_GOLD_API_URL || DEFAULT_ENDPOINTS.primaryGold,
-    fallbackGold: env.GOLD_SHOW_VANG_URL || DEFAULT_ENDPOINTS.fallbackGold,
-    fx: env.GOLD_SHOW_FX_URL || DEFAULT_ENDPOINTS.fx,
-  };
+  const { latestPath, historyPath } = resolveCachePaths(env);
 
   try {
+    const endpoints = resolveEndpoints(env);
     const timeoutMs = resolveTimeoutMs(env.GOLD_SHOW_TIMEOUT_MS);
     const [gold, fx] = await Promise.all([
       fetchGold({
@@ -316,14 +372,14 @@ export async function runPriceFetch({
     ]);
 
     const fetchedAt = new Date(nowMs).toISOString();
+    const cnyPerGram = round(calculateCnyPerGram(gold.goldUsdPerOz, fx.usdCny), 2);
     const history = await readJson(historyPath).then(normalizeHistory).catch(() => []);
-    const currentPrice = round(calculateCnyPerGram(gold.goldUsdPerOz, fx.usdCny), 2);
-    const trend24h = calculateTrend24h(history, currentPrice, nowMs);
-    const payload = buildLivePayload(gold, fx, { fetchedAt, trend24h });
-    const nextHistory = pruneHistory([
-      ...history,
-      { at: fetchedAt, cnyPerGram: payload.cnyPerGram },
-    ], nowMs);
+    const nextHistory = pruneHistory([...history, { at: fetchedAt, cnyPerGram }], nowMs);
+    const payload = buildLivePayload(gold, fx, {
+      fetchedAt,
+      trend24h: calculateTrend24h(history, cnyPerGram, nowMs),
+      series: buildSeries(nextHistory, nowMs),
+    });
 
     const writes = await Promise.allSettled([
       atomicWriteJson(latestPath, payload),

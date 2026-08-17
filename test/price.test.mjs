@@ -18,8 +18,10 @@ import test from "node:test";
 
 import {
   CACHE_FRESH_MS,
+  SERIES_MAX_POINTS,
   atomicWriteJson,
   buildCachedPayload,
+  buildSeries,
   calculateCnyPerGram,
   calculateTrend24h,
   fetchJson,
@@ -113,15 +115,33 @@ test("selects the closest valid 24-hour reference sample", () => {
   assert.equal(calculateTrend24h([], 707, now), null);
 });
 
-test("classifies legacy cache as cached or expired", () => {
+test("classifies legacy cache as cached or expired and drops unknown fields", () => {
   const fetchedAt = "2026-01-01T00:00:00.000Z";
-  const legacy = { cnyPerGram: 700, fetchedAt, source: "legacy" };
+  const legacy = { cnyPerGram: 700, fetchedAt, source: "legacy", ok: true, stale: false };
   const cached = buildCachedPayload(legacy, new Error("offline"), Date.parse(fetchedAt) + CACHE_FRESH_MS);
   const expired = buildCachedPayload(legacy, new Error("offline"), Date.parse(fetchedAt) + CACHE_FRESH_MS + 1);
 
-  assert.equal(cached.schemaVersion, 2);
   assert.equal(cached.status, "cached");
+  assert.equal(cached.cnyPerGram, 700);
+  assert.equal(cached.source, "legacy");
+  assert.deepEqual(cached.series, []);
+  assert.equal(cached.error, "offline");
+  assert.ok(!("ok" in cached) && !("stale" in cached), "legacy flags must not survive");
   assert.equal(expired.status, "expired");
+});
+
+test("thins the 24-hour series and always keeps the newest sample", () => {
+  const now = Date.parse("2026-01-02T12:00:00Z");
+  const samples = Array.from({ length: 300 }, (_, index) => ({
+    at: new Date(now - (299 - index) * 6 * 60 * 1000).toISOString(),
+    cnyPerGram: 700 + index,
+  }));
+
+  const series = buildSeries(samples, now);
+  assert.equal(series.length, SERIES_MAX_POINTS);
+  assert.equal(series.at(-1).cnyPerGram, 999);
+  assert.equal(Date.parse(series[0].at) >= now - 24 * 60 * 60 * 1000, true);
+  assert.deepEqual(buildSeries(samples.slice(-3), now).length, 3);
 });
 
 test("writes JSON atomically without leaving temporary files", async (t) => {
@@ -153,6 +173,7 @@ test("uses fallback source, history trend, and cached degradation states", async
   assert.equal(live.source, "vang.today 买入参考");
   assert.equal(live.quoteType, "buy-reference");
   assert.ok(live.trend24h);
+  assert.equal(live.series.at(-1).cnyPerGram, live.cnyPerGram);
 
   const offlineEnv = {
     ...commonEnv,

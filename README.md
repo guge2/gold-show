@@ -29,11 +29,16 @@ If the card is not visible, choose **Refresh All Widgets** from the Übersicht m
 ## What the card shows
 
 - Converted CNY reference price per gram
-- 24-hour absolute and percentage movement
+- 24-hour percentage movement as a pill, absolute movement in the footer
+- A 24-hour sparkline with a dashed line marking the reference price
 - International XAU/USD quote and USD/CNY rate
 - Quote source and freshness state
 
-The 24-hour movement is calculated from local samples. Gold Show retains 48 hours of successful samples and compares the latest price with the sample closest to 24 hours earlier, within a two-hour tolerance. A new installation displays `24h 趋势收集中` until a suitable reference sample exists.
+Rising prices are red and falling prices are green, following the mainland convention.
+
+The 24-hour movement is calculated from local samples. Gold Show retains 48 hours of successful samples and compares the latest price with the sample closest to 24 hours earlier, within a two-hour tolerance. A new installation displays `24h 收集中` and a flat placeholder line until a suitable reference sample exists.
+
+The sparkline is drawn from a thinned copy of the last 24 hours (at most 48 points) that travels inside the payload, so the card keeps its shape even when the network is down.
 
 Fresh data is requested every five minutes. When all sources fail:
 
@@ -55,6 +60,8 @@ Successful responses and rolling history are stored in:
 ~/Library/Caches/gold-show/latest.json
 ~/Library/Caches/gold-show/history.json
 ```
+
+Every payload carries the same fields whatever its state (`live`, `cached`, `expired`, `unavailable`), so the card never has to guess. Caches written by an older version are read field by field and anything unrecognized is dropped.
 
 ## Verify
 
